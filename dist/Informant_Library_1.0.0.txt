@@ -443,36 +443,74 @@ do
             AbsolutePosition = newVector2(0,0);
             Hover = false;
             Visible = true;
-            MouseButton1Down = library.signal.new();
-            MouseButton2Down = library.signal.new();
-            MouseButton1Up = library.signal.new();
-            MouseButton2Up = library.signal.new();
-            MouseEnter = library.signal.new();
-            MouseLeave = library.signal.new();
+            ScrollClip = false;
+            _effectiveVisible = true;
             Class = class;
         }
 
         function drawing:Update()
-            -- if drawing.Parent then
-                local parent = drawing.Parent ~= nil and library.drawings[drawing.Parent.Object] or nil
-                local parentSize,parentPos,parentVis = workspace.CurrentCamera.ViewportSize, Vector2.new(0,0), true;
-                if parent ~= nil then
-                    parentSize = (parent.Class == 'Square' or parent.Class == 'Image') and parent.Object.Size or parent.Class == 'Text' and parent.TextBounds or workspace.CurrentCamera.ViewportSize
-                    parentPos = parent.Object.Position
+            local parent = drawing.Parent ~= nil and library.drawings[drawing.Parent.Object] or nil
+            local parentSize, parentPos, parentVis = workspace.CurrentCamera.ViewportSize, Vector2.new(0,0), true
+            if parent ~= nil then
+                parentSize = (parent.Class == 'Square' or parent.Class == 'Image') and parent.Object.Size or parent.Class == 'Text' and parent.TextBounds or workspace.CurrentCamera.ViewportSize
+                parentPos = parent.Object.Position
+                parentVis = parent._effectiveVisible
+                if parentVis == nil then
                     parentVis = parent.Object.Visible
                 end
+            end
 
-                if drawing.Class == 'Square' or drawing.Class == 'Image' then
-                    drawing.Object.Size = typeof(drawing.Size) == 'Vector2' and drawing.Size or typeof(drawing.Size) == 'UDim2' and utility:UDim2ToVector2(drawing.Size,parentSize)
+            if drawing.Class == 'Square' or drawing.Class == 'Image' then
+                drawing.Object.Size = typeof(drawing.Size) == 'Vector2' and drawing.Size or typeof(drawing.Size) == 'UDim2' and utility:UDim2ToVector2(drawing.Size,parentSize)
+            end
+
+            if drawing.Class == 'Square' or drawing.Class == 'Image' or drawing.Class == 'Circle' or drawing.Class == 'Text' then
+                drawing.Object.Position = parentPos + (typeof(drawing.Position) == 'Vector2' and drawing.Position or utility:UDim2ToVector2(drawing.Position,parentSize))
+            end
+
+            -- Keep logical visibility separate from clipping so children of an oversized
+            -- section can still be drawn when their own bounds are inside the viewport.
+            local effectiveVisible = (parentVis and drawing.Visible) and true or false
+            drawing._effectiveVisible = effectiveVisible
+
+            local insideScrollViewport = true
+            if effectiveVisible then
+                local clipParent = parent
+                while clipParent ~= nil and not clipParent.ScrollClip do
+                    clipParent = clipParent.Parent
                 end
 
-                if drawing.Class == 'Square' or drawing.Class == 'Image' or drawing.Class == 'Circle' or drawing.Class == 'Text' then
-                    drawing.Object.Position = parentPos + (typeof(drawing.Position) == 'Vector2' and drawing.Position or utility:UDim2ToVector2(drawing.Position,parentSize))
+                if clipParent ~= nil and clipParent.Object ~= nil then
+                    local clipPosition = clipParent.Object.Position
+                    local clipSize = clipParent.Object.Size
+                    local objectPosition = drawing.Object.Position
+                    local objectWidth, objectHeight
+
+                    if drawing.Class == 'Square' or drawing.Class == 'Image' then
+                        objectWidth = drawing.Object.Size.X
+                        objectHeight = drawing.Object.Size.Y
+                    elseif drawing.Class == 'Text' then
+                        objectWidth = drawing.Object.TextBounds.X
+                        objectHeight = drawing.Object.TextBounds.Y
+                    elseif drawing.Class == 'Circle' then
+                        objectWidth = (drawing.Object.Radius or 0) * 2
+                        objectHeight = objectWidth
+                    end
+
+                    -- Drawing objects cannot be partially clipped by the executor API.
+                    -- Hide an item until it fits fully inside the scroll viewport instead
+                    -- of allowing it to leak outside the menu boundaries.
+                    if objectWidth ~= nil and objectHeight ~= nil then
+                        local epsilon = 0.5
+                        insideScrollViewport = objectPosition.X >= clipPosition.X - epsilon
+                            and objectPosition.Y >= clipPosition.Y - epsilon
+                            and objectPosition.X + objectWidth <= clipPosition.X + clipSize.X + epsilon
+                            and objectPosition.Y + objectHeight <= clipPosition.Y + clipSize.Y + epsilon
+                    end
                 end
+            end
 
-                drawing.Object.Visible = (parentVis and drawing.Visible) and true or false
-
-            -- end
+            drawing.Object.Visible = effectiveVisible and insideScrollViewport
             drawing:UpdateChildren()
         end
 
@@ -789,6 +827,7 @@ function library:init()
 
     utility:Connection(inputservice.InputChanged, function(input, gpe)
         if input.UserInputType == Enum.UserInputType.MouseWheel and library.open then
+            local dropdownConsumedWheel = false
             for _, window in ipairs(library.windows) do
                 local selectedList = window.dropdown.selected
                 if selectedList
@@ -801,7 +840,25 @@ function library:init()
                         maxOffset
                     )
                     window.dropdown:Refresh()
+                    dropdownConsumedWheel = true
                     break
+                end
+            end
+
+            -- If the cursor is over the main content columns or the scrollbar,
+            -- scroll the active tab. Dropdown lists retain priority above.
+            if not dropdownConsumedWheel then
+                for _, window in ipairs(library.windows) do
+                    local tab = window.selectedTab
+                    if window.open and tab and (tab.scrollMaxOffset or 0) > 0 then
+                        local overContent = utility:MouseOver(window.objects.columnholder1.Object)
+                            or utility:MouseOver(window.objects.columnholder2.Object)
+                            or utility:MouseOver(window.objects.scrollTrack.Object)
+                        if overContent then
+                            tab:SetScrollOffset((tab.scrollOffset or 0) - math.sign(input.Position.Z) * 36)
+                            break
+                        end
+                    end
                 end
             end
         end
@@ -1368,6 +1425,7 @@ function library:init()
                 Position = newUDim2(.01, 0, .02, 0);
                 Transparency = 0;
                 ZIndex = z+6;
+                ScrollClip = true;
                 Parent = objs.groupBackground;
             })
 
@@ -1376,7 +1434,29 @@ function library:init()
                 Position = newUDim2(1 - (.48 + .01), 0, .02, 0);
                 Transparency = 0;
                 ZIndex = z+6;
+                ScrollClip = true;
                 Parent = objs.groupBackground;
+            })
+
+            -- Shared vertical scrollbar for both tab columns. Its red thumb uses
+            -- the active Accent theme color and appears only when content overflows.
+            objs.scrollTrack = utility:Draw('Square', {
+                Size = newUDim2(0,4,.96,0);
+                Position = newUDim2(1,-6,.02,0);
+                ThemeColor = 'Border 1';
+                Transparency = 0;
+                Visible = false;
+                ZIndex = z+60;
+                Parent = objs.groupBackground;
+            })
+
+            objs.scrollThumb = utility:Draw('Square', {
+                Size = newUDim2(1,0,0,36);
+                Position = newUDim2(0,0,0,0);
+                Color = fromrgb(255,45,45);
+                Visible = false;
+                ZIndex = z+61;
+                Parent = objs.scrollTrack;
             })
 
 
@@ -1453,6 +1533,91 @@ function library:init()
             end)
 
         end
+
+        function window:UpdateScrollBar(tab)
+            local activeTab = tab or self.selectedTab
+            local showScrollbar = activeTab ~= nil
+                and activeTab == self.selectedTab
+                and (activeTab.scrollMaxOffset or 0) > 0
+
+            window.objects.scrollTrack.Visible = showScrollbar
+            window.objects.scrollThumb.Visible = showScrollbar
+
+            if not showScrollbar then
+                return
+            end
+
+            local trackHeight = window.objects.scrollTrack.Object.Size.Y
+            local contentHeight = math.max(activeTab.scrollContentHeight or 0, 1)
+            local viewportHeight = math.max(activeTab.scrollViewportHeight or trackHeight, 1)
+            local thumbHeight = math.min(trackHeight, math.max(18, trackHeight * viewportHeight / contentHeight))
+            local maxTravel = math.max(0, trackHeight - thumbHeight)
+            local scrollRatio = (activeTab.scrollMaxOffset or 0) > 0
+                and clamp((activeTab.scrollOffset or 0) / activeTab.scrollMaxOffset, 0, 1)
+                or 0
+
+            window.objects.scrollThumb.Size = newUDim2(1,0,0,thumbHeight)
+            window.objects.scrollThumb.Position = newUDim2(0,0,0,maxTravel * scrollRatio)
+        end
+
+        local scrollThumbDragging = false
+        local scrollDragStartY = 0
+        local scrollDragStartOffset = 0
+        local scrollDragTab = nil
+
+        local function setScrollFromPointer(mouseY)
+            local tab = window.selectedTab
+            if not tab or (tab.scrollMaxOffset or 0) <= 0 then
+                return
+            end
+
+            local trackPosition = window.objects.scrollTrack.Object.Position
+            local trackHeight = window.objects.scrollTrack.Object.Size.Y
+            local thumbHeight = window.objects.scrollThumb.Object.Size.Y
+            local maxTravel = math.max(0, trackHeight - thumbHeight)
+            if maxTravel <= 0 then
+                return
+            end
+
+            local thumbTop = clamp(mouseY - trackPosition.Y - thumbHeight / 2, 0, maxTravel)
+            tab:SetScrollOffset((thumbTop / maxTravel) * tab.scrollMaxOffset)
+        end
+
+        utility:Connection(window.objects.scrollTrack.MouseButton1Down, function(position)
+            setScrollFromPointer(position.Y)
+        end)
+
+        utility:Connection(window.objects.scrollThumb.MouseButton1Down, function(position)
+            local tab = window.selectedTab
+            if not tab or (tab.scrollMaxOffset or 0) <= 0 then
+                return
+            end
+            scrollThumbDragging = true
+            scrollDragStartY = position.Y
+            scrollDragStartOffset = tab.scrollOffset or 0
+            scrollDragTab = tab
+        end)
+
+        utility:Connection(mousemove, function(position)
+            if not scrollThumbDragging or not scrollDragTab then
+                return
+            end
+
+            local trackHeight = window.objects.scrollTrack.Object.Size.Y
+            local thumbHeight = window.objects.scrollThumb.Object.Size.Y
+            local maxTravel = math.max(0, trackHeight - thumbHeight)
+            if maxTravel <= 0 then
+                return
+            end
+
+            local delta = (position.Y - scrollDragStartY) / maxTravel * (scrollDragTab.scrollMaxOffset or 0)
+            scrollDragTab:SetScrollOffset(scrollDragStartOffset + delta)
+        end)
+
+        utility:Connection(button1up, function()
+            scrollThumbDragging = false
+            scrollDragTab = nil
+        end)
         -------------------------
 
         -- Create Color Picker --
@@ -2012,6 +2177,11 @@ function library:init()
                 callback = function() end;
                 objects = {};
                 sections = {};
+                scrollOffset = 0;
+                scrollContentHeight = 0;
+                scrollViewportHeight = 0;
+                scrollMaxOffset = 0;
+                _layoutSignature = '';
             }
 
             table.insert(self.tabs, tab);
@@ -2166,6 +2336,10 @@ function library:init()
 
                     self.objects.background.Size = newUDim2(1,0,0,ySize);
 
+                    -- Any dynamic option-size change can change the total tab height.
+                    if not tab._updatingSections then
+                        tab:UpdateSections()
+                    end
                 end
 
                 function section:SetEnabled(bool)
@@ -4652,39 +4826,93 @@ function library:init()
             end
 
             function tab:UpdateSections()
+                if self._updatingSections then
+                    return
+                end
+                self._updatingSections = true
+
                 table.sort(self.sections, function(a,b)
                     return a.order < b.order
                 end)
 
-                local last1,last2;
-                local padding = 15;
-                for _,section in next, self.sections do
-
-                    if section.objects.background.Visible ~= (section.enabled and tab.selected) then
-                        section.objects.background.Visible = section.enabled and tab.selected
-                        section:UpdateOptions();
+                -- First refresh visibility and option heights. UpdateOptions is
+                -- guarded above so this layout pass cannot recursively re-enter.
+                for _,section in ipairs(self.sections) do
+                    local shouldBeVisible = section.enabled and tab.selected
+                    if section.objects.background.Visible ~= shouldBeVisible then
+                        section.objects.background.Visible = shouldBeVisible
+                        section:UpdateOptions()
                     end
-                    
+                end
+
+                local nextY = {[1] = 0, [2] = 0}
+                local padding = 15
+                for _,section in ipairs(self.sections) do
+                    section._scrollBaseY = nil
                     if section.enabled then
-                        if section.side == 1 then
-                            if last1 then
-                                section.objects.background.Position = last1.objects.background.Position + newUDim2(0,0,0,last1.objects.background.Object.Size.Y + padding);
-                            else
-                                section.objects.background.Position = newUDim2(0,0,0,0);
-                            end
-                            last1 = section;
-                        elseif section.side == 2 then
-                            if last2 then
-                                section.objects.background.Position = last2.objects.background.Position + newUDim2(0,0,0,last2.objects.background.Object.Size.Y + padding);
-                            else
-                                section.objects.background.Position = newUDim2(0,0,0,0);
-                            end
-                            last2 = section;
-                        end
+                        local side = section.side
+                        section._scrollBaseY = nextY[side]
+                        nextY[side] = nextY[side] + section.objects.background.Object.Size.Y + padding
                     end
+                end
 
+                local height1 = nextY[1] > 0 and nextY[1] - padding or 0
+                local height2 = nextY[2] > 0 and nextY[2] - padding or 0
+                self.scrollContentHeight = math.max(height1, height2)
+                self.scrollViewportHeight = window.objects.columnholder1.Object.Size.Y
+                self.scrollMaxOffset = math.max(0, self.scrollContentHeight - self.scrollViewportHeight)
+                self.scrollOffset = clamp(tonumber(self.scrollOffset) or 0, 0, self.scrollMaxOffset)
+
+                for _,section in ipairs(self.sections) do
+                    if section.enabled and section._scrollBaseY ~= nil then
+                        section.objects.background.Position = newUDim2(
+                            0, 0, 0, section._scrollBaseY - self.scrollOffset
+                        )
+                    end
                     section:SetText(section.text)
-                    
+                end
+
+                local signatureParts = {}
+                for _,section in ipairs(self.sections) do
+                    table.insert(signatureParts, table.concat({
+                        tostring(section.enabled),
+                        tostring(section.side),
+                        tostring(section.objects.background.Object.Size.Y),
+                    }, ':'))
+                end
+                self._layoutSignature = table.concat(signatureParts, '|')
+
+                if self == window.selectedTab then
+                    window:UpdateScrollBar(self)
+                end
+                self._updatingSections = false
+            end
+
+            function tab:SetScrollOffset(offset)
+                self.scrollOffset = clamp(tonumber(offset) or 0, 0, self.scrollMaxOffset or 0)
+                for _,section in ipairs(self.sections) do
+                    if section.enabled and section._scrollBaseY ~= nil then
+                        section.objects.background.Position = newUDim2(
+                            0, 0, 0, section._scrollBaseY - self.scrollOffset
+                        )
+                    end
+                end
+                window:UpdateScrollBar(self)
+            end
+
+            function tab:CheckScrollLayout()
+                local signatureParts = {}
+                for _,section in ipairs(self.sections) do
+                    table.insert(signatureParts, table.concat({
+                        tostring(section.enabled),
+                        tostring(section.side),
+                        tostring(section.objects.background.Object.Size.Y),
+                    }, ':'))
+                end
+                local signature = table.concat(signatureParts, '|')
+                local viewportHeight = window.objects.columnholder1.Object.Size.Y
+                if signature ~= self._layoutSignature or viewportHeight ~= self.scrollViewportHeight then
+                    self:UpdateSections()
                 end
             end
 
@@ -4738,6 +4966,14 @@ function library:init()
 
             end
         end
+
+        -- Re-check active content dimensions continuously. This catches dynamic
+        -- option/section growth even when it happens outside the normal add/update path.
+        utility:Connection(runservice.RenderStepped, function()
+            if window.open and window.selectedTab then
+                window.selectedTab:CheckScrollLayout()
+            end
+        end)
 
         window:SetOpen(true);
         return window;
@@ -5075,6 +5311,6 @@ end
 
 
 -- Public version marker for the remote loader.
-library.Version = "1.0.0"
+library.Version = "1.0.1"
 
 return library
