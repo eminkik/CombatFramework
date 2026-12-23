@@ -457,8 +457,9 @@ do
             -- strokes extend a couple of pixels beyond the scroll column.
             ScrollClipPadding = 3;
             -- Optional per-object allowance for text/captions that intentionally
-            -- extend beyond their parent section's bounds.
-            ScrollClipPaddingOverride = nil;
+            -- extend beyond their parent section's bounds. Use false, not nil:
+            -- the proxy stores only properties with a non-nil initial value.
+            ScrollClipPaddingOverride = false;
             _effectiveVisible = true;
             Class = class;
         }
@@ -499,7 +500,7 @@ do
                     local clipPosition = clipParent.Object.Position
                     local clipSize = clipParent.Object.Size
                     local clipPaddingValue = drawing.ScrollClipPaddingOverride
-                    if clipPaddingValue == nil then
+                    if type(clipPaddingValue) ~= 'number' then
                         clipPaddingValue = clipParent.ScrollClipPadding
                     end
                     local clipPadding = math.max(0, tonumber(clipPaddingValue) or 0)
