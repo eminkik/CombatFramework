@@ -453,6 +453,9 @@ do
             MouseEnter = library.signal.new();
             MouseLeave = library.signal.new();
             ScrollClip = false;
+            -- Small allowance keeps decorative section borders visible when their
+            -- strokes extend a couple of pixels beyond the scroll column.
+            ScrollClipPadding = 3;
             _effectiveVisible = true;
             Class = class;
         }
@@ -492,6 +495,7 @@ do
                 if clipParent ~= nil and clipParent.Object ~= nil then
                     local clipPosition = clipParent.Object.Position
                     local clipSize = clipParent.Object.Size
+                    local clipPadding = math.max(0, tonumber(clipParent.ScrollClipPadding) or 0)
                     local objectPosition = drawing.Object.Position
                     local objectWidth, objectHeight
 
@@ -507,14 +511,19 @@ do
                     end
 
                     -- Drawing objects cannot be partially clipped by the executor API.
-                    -- Hide an item until it fits fully inside the scroll viewport instead
-                    -- of allowing it to leak outside the menu boundaries.
+                    -- Hide an item until it fits inside the scroll viewport. The clip
+                    -- padding preserves section frame strokes that intentionally extend
+                    -- slightly past their column holder; it does not change scroll maths.
                     if objectWidth ~= nil and objectHeight ~= nil then
                         local epsilon = 0.5
-                        insideScrollViewport = objectPosition.X >= clipPosition.X - epsilon
-                            and objectPosition.Y >= clipPosition.Y - epsilon
-                            and objectPosition.X + objectWidth <= clipPosition.X + clipSize.X + epsilon
-                            and objectPosition.Y + objectHeight <= clipPosition.Y + clipSize.Y + epsilon
+                        local clipLeft = clipPosition.X - clipPadding
+                        local clipTop = clipPosition.Y - clipPadding
+                        local clipRight = clipPosition.X + clipSize.X + clipPadding
+                        local clipBottom = clipPosition.Y + clipSize.Y + clipPadding
+                        insideScrollViewport = objectPosition.X >= clipLeft - epsilon
+                            and objectPosition.Y >= clipTop - epsilon
+                            and objectPosition.X + objectWidth <= clipRight + epsilon
+                            and objectPosition.Y + objectHeight <= clipBottom + epsilon
                     end
                 end
             end
@@ -5320,6 +5329,6 @@ end
 
 
 -- Public version marker for the remote loader.
-library.Version = "1.0.2"
+library.Version = "1.0.3"
 
 return library
