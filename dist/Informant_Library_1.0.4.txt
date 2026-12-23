@@ -456,6 +456,9 @@ do
             -- Small allowance keeps decorative section borders visible when their
             -- strokes extend a couple of pixels beyond the scroll column.
             ScrollClipPadding = 3;
+            -- Optional per-object allowance for text/captions that intentionally
+            -- extend beyond their parent section's bounds.
+            ScrollClipPaddingOverride = nil;
             _effectiveVisible = true;
             Class = class;
         }
@@ -495,7 +498,11 @@ do
                 if clipParent ~= nil and clipParent.Object ~= nil then
                     local clipPosition = clipParent.Object.Position
                     local clipSize = clipParent.Object.Size
-                    local clipPadding = math.max(0, tonumber(clipParent.ScrollClipPadding) or 0)
+                    local clipPaddingValue = drawing.ScrollClipPaddingOverride
+                    if clipPaddingValue == nil then
+                        clipPaddingValue = clipParent.ScrollClipPadding
+                    end
+                    local clipPadding = math.max(0, tonumber(clipPaddingValue) or 0)
                     local objectPosition = drawing.Object.Position
                     local objectWidth, objectHeight
 
@@ -2316,6 +2323,9 @@ function library:init()
                         Size = 13;
                         Font = 2;
                         ZIndex = z+1;
+                        -- Section captions sit 7 px above the section frame. Allow
+                        -- that intentional overlap without loosening content clipping.
+                        ScrollClipPaddingOverride = 8;
                         Parent = objs.background;
                     })
 
